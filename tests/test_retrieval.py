@@ -131,6 +131,23 @@ def test_rebuild_is_atomic_and_keeps_the_old_index_on_failure(restore_index: Non
 
 
 @pytest.mark.skipif(not _db_available(), reason="PostgreSQL not reachable")
+def test_bootstrap_leaves_a_populated_index_in_place(restore_index: None) -> None:
+    from msfea_bot.ingestion.chunking import Chunk
+    from msfea_bot.retrieval.store import index_chunks, indexed_generation
+
+    index_chunks([Chunk(id="existing", text="Original content.", source_doc="test.md", section="S")])
+    original_generation = indexed_generation()
+
+    assert index_chunks(
+        [Chunk(id="initial", text="Initial content.", source_doc="test.md", section="S")],
+        only_if_empty=True,
+    ) == 0
+    assert indexed_generation() == original_generation
+    with psycopg.connect(settings.database_url) as conn:
+        assert conn.execute("SELECT id FROM chunks").fetchall() == [("existing",)]
+
+
+@pytest.mark.skipif(not _db_available(), reason="PostgreSQL not reachable")
 def test_chunk_metadata_is_persisted(restore_index: None) -> None:
     """Backlog B-2's reserved slot: frontmatter must survive into the index."""
     from msfea_bot.ingestion.chunking import Chunk

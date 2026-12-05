@@ -1,4 +1,8 @@
 # Local chatbot and isolated tests. See docs/development.md for commands.
+x-app: &app
+  build: .
+  env_file: .env
+
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -15,17 +19,30 @@ services:
       retries: 10
     restart: unless-stopped
 
+  kb-init:
+    <<: *app
+    command: ["python", "-m", "msfea_bot.skeleton", "init-index"]
+    environment:
+      DATABASE_URL: postgresql://msfea:msfea@db:5432/msfea
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: "no"
+
   app:
-    build: .
-    env_file: .env
+    <<: *app
     environment:
       DATABASE_URL: postgresql://msfea:msfea@db:5432/msfea
       WARM_MODELS_ON_STARTUP: "true"
     depends_on:
-      db:
-        condition: service_healthy
+      kb-init:
+        condition: service_completed_successfully
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${DEV_HOST_PORT:-9000}:8000"
     restart: unless-stopped
 
   # Tests rebuild the chunks table repeatedly. Keep them on an isolated, disposable

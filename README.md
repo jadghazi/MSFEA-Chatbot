@@ -14,23 +14,24 @@ establish wider pilot outcomes or independently calibrated answer accuracy.
 
 - Coding agents: read [AGENTS.md](AGENTS.md), then [current architecture](docs/architecture.md).
 - All task guides: [documentation index](docs/README.md).
-- AUB IT can follow the [university deployment guide](docs/deployment.md#first-installation)
-  to run the production stack on port 9000 behind the department's existing Caddy.
+- AUB IT can follow the [university deployment guide](docs/deployment.md#first-installation).
+  After setting the Gemini key in `.env`, `bash deploy/up.sh` starts the full
+  stack on port 9000 behind the department's existing Caddy.
 - Knowledge sources and normalization: [KB guide](kb/README.md).
 - Evaluation sets, commands and evidence: [evaluation guide](eval/README.md).
 
 ## Run locally
 
-Docker/Compose is the simplest app/database setup. Copy `.env.example` to `.env`,
-set `LLM_API_KEY` and a strong `ADMIN_TOKEN` for the dashboard. Never commit secrets.
+Copy `.env.example` to `.env` and set `LLM_API_KEY`. For local staff dashboard
+access, also set a strong `ADMIN_TOKEN`. Never commit secrets.
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --build
-docker compose -f docker-compose.dev.yml run --rm app python -m msfea_bot.skeleton ingest
 ```
 
-Open the [assistant](http://localhost:8000/), [dashboard](http://localhost:8000/dashboard/)
-or [readiness endpoint](http://localhost:8000/ready). The widget script is
+Open the [assistant](http://localhost:9000/), [dashboard](http://localhost:9000/dashboard/)
+or [readiness endpoint](http://localhost:9000/ready). The initial index is built
+automatically. Set `DEV_HOST_PORT` for an alternate local port. The widget script is
 `/widget/widget.js`; `data-layout="standalone"` selects its page layout.
 
 The development file starts the app and database by default. Full Studio AI
@@ -53,7 +54,9 @@ review, private checks and publication use the worker and n8n services in the
 | `deploy/`, `docker-compose*.yml` | Reverse proxy templates, deployment, backups and isolated development |
 | `docs/` | Current task guides; historical evidence is separated in `docs/archive/` |
 
-All runtime settings and service secrets are documented in [.env.example](.env.example).
+Start with [.env.example](.env.example) for the Gemini profile and key. See
+[configuration](docs/deployment.md#configuration-and-topology) for overrides and
+production credentials.
 Read [current architecture](docs/architecture.md) before modifying retrieval,
 generation, curation or deployment. The vector index is derived; approved admin
 revisions are source records in PostgreSQL and must be backed up.

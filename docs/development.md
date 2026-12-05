@@ -23,12 +23,12 @@ For host development use Python 3.12+, install `pip install -e ".[dev,gemini]"`,
 provide PostgreSQL/pgvector, and install the local spaCy model. Docker is the
 preferred reproducible runtime; the image bakes pinned embeddings and local NER.
 
-Use `docker-compose.dev.yml` for local chat and tests. For a full Studio review,
-use `docker-compose.prod.yml` with disposable configuration and a distinct
-Compose project name such as `msfea-studio-review`. Use that same project name
-for startup, ingestion and cleanup. The app is available on
-`http://127.0.0.1:9000` in that review stack. The project name keeps its data
-volumes separate.
+Use `docker-compose.dev.yml` for local chat and tests. It initializes an empty
+knowledge index and serves at `http://127.0.0.1:9000` by default. For a full Studio
+review, use `bash deploy/up.sh` from a separate checkout with a disposable `.env`
+and `COMPOSE_PROJECT_NAME=msfea-studio-review`. Use that project name for cleanup
+to keep database volumes isolated. Set `DEV_HOST_PORT=9001` when running local
+chat alongside a production review on the same host.
 
 Build the persistent development image after dependency/image changes:
 

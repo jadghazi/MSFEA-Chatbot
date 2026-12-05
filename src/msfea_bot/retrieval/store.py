@@ -226,6 +226,7 @@ def index_chunks(
     *,
     expected_generation: str | None = None,
     reuse_database_url: str | None = None,
+    only_if_empty: bool = False,
 ) -> int:
     """Embed all chunks and (re)build the store atomically. Returns the number indexed.
 
@@ -241,6 +242,8 @@ def index_chunks(
     ) as conn:
         _init_schema(conn)
         acquire_kb_write_lock(conn)
+        if only_if_empty and conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone():
+            return 0
         if expected_generation is not None:
             actual = generation_on_connection(conn)
             if actual != expected_generation:

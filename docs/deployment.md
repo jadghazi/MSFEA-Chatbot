@@ -15,47 +15,33 @@ releases and their serving topology.
   [docker-compose.prod.yml](../docker-compose.prod.yml) on the department server
   and [docker-compose.dev.yml](../docker-compose.dev.yml) for local development.
 
-1. Check that the department host has Docker and the `docker compose` command,
-   reserve port 9000, and confirm the public hostname and upstream address with
-   IT. Check out the approved release. From the repository root, create `.env`
-   if it is missing and print the release SHA.
+1. Check out the approved `main` release on the Docker host. Reserve port 9000
+   and confirm the public hostname and upstream address with IT. The host needs
+   Bash, Docker with the Compose v2 plugin and outbound access for image builds
+   and Gemini. From the repository root, create a private `.env` if it is missing.
 
    ```bash
    test -e .env || install -m 600 .env.example .env
-   git rev-parse HEAD
    ```
 
-2. Fill in the following settings in `.env`.
-
-   - Set `APP_COMMIT` to the printed SHA and `LLM_API_KEY` to a key from the
-     institution's Gemini project.
-   - Generate separate values for `ADMIN_TOKEN`, `CURATION_WORKER_TOKEN`,
-     `N8N_WEBHOOK_SECRET`, `N8N_DB_PASSWORD` and `N8N_ENCRYPTION_KEY` using the
-     recipe in [.env.example](../.env.example). Save a recoverable copy of
-     `N8N_ENCRYPTION_KEY` for restoring workflow credentials.
-   - Set `APP_BIND_ADDRESS` if IT chose a private upstream address in step 1.
-   - If another website will embed the widget, set `CORS_ALLOW_ORIGINS` to the
-     exact origins of the pages that will host it.
-3. Validate the Compose configuration, start the production stack and build the
-   initial index from the reviewed knowledge files in Git.
+2. Set `LLM_API_KEY` in `.env` to a key from the institution's Gemini project.
+   For a non-loopback upstream, set `APP_BIND_ADDRESS` to the private host
+   address agreed with IT. If another website embeds the widget, set
+   `CORS_ALLOW_ORIGINS` to the exact origins that host it.
+3. Start production from the repository root.
 
    ```bash
-   docker compose -f docker-compose.prod.yml config --quiet
-   docker compose -f docker-compose.prod.yml up -d --build
-   docker compose -f docker-compose.prod.yml run --rm app python -m msfea_bot.skeleton ingest
-   docker compose -f docker-compose.prod.yml ps -a
-   curl -fsS http://127.0.0.1:9000/health
-   curl -fsS http://127.0.0.1:9000/ready
+   bash deploy/up.sh
    ```
 
-   If you set `APP_BIND_ADDRESS` to a private host address, use that address
-   in the two HTTP checks. Expect `{"status":"ok"}` and `{"status":"ready"}`,
-   respectively. The readiness probe returns 503 until the initial index is
-   populated and compatible with the local embedding model. In the Compose
-   status output, look for `Exited (0)` on the `validation-db-init`, `n8n-import`
-   and `n8n-publish` setup jobs. The app should be running, and both databases,
-   the worker and n8n should be healthy. If a service is still starting, wait
-   for it to finish and repeat the checks.
+   The launcher records the Git SHA, generates missing internal credentials and
+   a dashboard token, validates the Compose file, and waits for health checks
+   and both private Studio webhooks. The build downloads local language models
+   on the first run. The `kb-init` job populates an empty index from reviewed
+   knowledge files, and `validation-db-init` creates the separate Studio
+   validation database. Both complete with `Exited (0)`. n8n imports and activates
+   the bundled workflow at startup. The dashboard token is available in `.env`
+   unless provided through the operator's environment. Back up `.env` securely.
 4. Add the [example Caddy site block](../deploy/Caddyfile) to the department's
    existing configuration. Replace the example hostname with the assigned
    hostname and use the upstream address chosen in step 1. Have the proxy
@@ -78,13 +64,13 @@ releases and their serving topology.
 
 ## Configuration and topology
 
-Use [.env.example](../.env.example) and [config.py](../src/msfea_bot/config.py) as the
-configuration inventory. Keep real secrets in `.env` or the operator's secret store.
-Set `LLM_PROVIDER=gemini`, `LLM_API_KEY`, the student and staff models,
-`ADMIN_TOKEN`, `CORS_ALLOW_ORIGINS` and `APP_COMMIT` as appropriate.
-Use independent `CURATION_WORKER_TOKEN`, `N8N_WEBHOOK_SECRET`, `N8N_DB_PASSWORD`
-and persistent `N8N_ENCRYPTION_KEY`. The example environment file documents how
-to generate secret values. Keep a recoverable copy of the n8n encryption key.
+The [environment template](../.env.example) sets the approved student profile.
+[App settings](../src/msfea_bot/config.py) lists optional overrides, including
+staff model, usage limits and safety settings. Keep real secrets in `.env` or the
+operator's secret store. The launcher preserves configured `ADMIN_TOKEN`,
+`CURATION_WORKER_TOKEN`, `N8N_WEBHOOK_SECRET`, `N8N_DB_PASSWORD` and
+`N8N_ENCRYPTION_KEY` on subsequent runs. Restore the existing n8n password and
+encryption key if the corresponding database volume already exists.
 
 The deployed paid student profile uses `LLM_MODEL=gemini-3.8-flash`,
 `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_GEMINI_THINKING_LEVEL=medium` and
@@ -114,25 +100,18 @@ synthetic demo data and developer databases out of production.
 
 1. Check CPU/RAM/disk capacity and fresh application/n8n backups. Preserve off-VM
    copies and the encryption key; rehearse schema/image changes on isolated restores.
-2. Update source at the exact release commit and set `APP_COMMIT` to that SHA.
+2. Check out the exact release commit. The launcher records its SHA in `APP_COMMIT`.
    Git/build files must be readable by the non-root image user: use normal
    `umask 022` for checkout/build and restrict secrets/backups separately.
 3. Build the exact target image natively for the host architecture before switching.
    Startup applies pending checksum-verified curation migrations. Current code has
    migrations 0001–0009; never modify already-applied SQL files. Rollbacks must
    retain recognition of applied migrations, including the discarded-draft state.
-4. For an existing installation with unchanged dependencies/workflow, recreate
-   only the affected services after the native build:
+4. Run the same production entry point for updates. It checks the existing index
+   without rebuilding it when the configured embedding model still matches.
 
 ```bash
-docker compose -f docker-compose.prod.yml up -d --no-deps app curation-worker
-```
-
-   For a full-stack update:
-
-```bash
-docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml ps -a
+bash deploy/up.sh
 ```
 
 5. Ingest only when the source/index/embedding change requires it. A documentation
@@ -270,23 +249,25 @@ Never delete usage rows or migration history just to resume spend or start old c
 ## n8n import and workflow recovery
 
 The exported workflow is [kb-publication-guard.json](../n8n/workflows/kb-publication-guard.json).
-Import deactivates workflows, so the separate publish bootstrap job is required.
-After a workflow change, rerun the import/publish jobs and restart n8n:
+On container startup, n8n imports the Git workflow and activates it before
+serving. The launcher recreates n8n when deploying a new Git revision so the
+bundled workflow takes effect. To reapply the workflow on the current revision,
+restart n8n and rerun the launcher to check both private endpoints:
 
 ```bash
-docker compose -f docker-compose.prod.yml run --rm n8n-import
-docker compose -f docker-compose.prod.yml run --rm n8n-publish
 docker compose -f docker-compose.prod.yml restart n8n
+bash deploy/up.sh
 ```
 
 n8n process health does not prove webhook activation; short startup 404s are retried
 by the durable outbox. Workflows accept only existing validation/publication IDs.
 
-Maintain the workflow export in Git. Keep the n8n editor on the private workflow network.
+Maintain the workflow export in Git. The production runner uses the private
+network and starts with its UI disabled.
 
 If n8n is down, leave app/db serving. Stop only the worker if dispatch must pause;
-drafts/jobs/intents remain in PostgreSQL. Restore n8n/database/key, rerun
-import/publish, verify private webhooks, then resume the worker.
+drafts/jobs/intents remain in PostgreSQL. Restore the n8n database and its
+credentials, start n8n, verify private webhooks, then resume the worker.
 
 Inspect `curation_outbox`, `curation_jobs`, `curation_validation_runs`,
 `curation_publication_attempts` and `curation_events`. Delivery retries default

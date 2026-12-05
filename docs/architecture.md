@@ -258,8 +258,10 @@ The production Compose file runs the app, application PostgreSQL, private
 worker, self-hosted n8n and n8n PostgreSQL. The institution's reverse proxy
 handles HTTPS and forwards requests to host port 9000, bound to loopback by
 default. Validation uses a separate database on the application PostgreSQL
-server. Bootstrap jobs initialize validation and import/publish the Git
-workflow, then exit. Student chat is independent of n8n. n8n sequences
+server. A production launcher provisions missing workflow credentials and
+checks application and webhook readiness. Bootstrap jobs initialize the empty
+knowledge index and the validation database. n8n imports and activates the Git
+workflow on startup. Student chat is independent of n8n. n8n sequences
 checks and publication requests. Approval requires a named human reviewer.
 
 Use one application worker/instance: short-term rate limiting, request concurrency,
