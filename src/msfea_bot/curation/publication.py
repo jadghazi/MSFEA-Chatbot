@@ -306,7 +306,7 @@ def _persist_publication_request(revision_id: int, run_id: str) -> PublicationRe
         )
         conn.execute(
             "UPDATE curation_revision_state SET state = 'publishing',"
-            " reason = 'Authenticated publication intent queued for n8n dispatch',"
+            " reason = 'Authenticated publication intent queued for the worker',"
             " state_version = state_version + 1, updated_at = now() WHERE revision_id = %s",
             (revision.id,),
         )
@@ -316,16 +316,11 @@ def _persist_publication_request(revision_id: int, run_id: str) -> PublicationRe
             " 'publication_requested', 'admin', 'Exact reviewed revision authorized', %s)",
             (revision.entry_id, revision.id, run_id, Json({"attempt_id": attempt_id})),
         )
-        conn.execute(
-            "INSERT INTO curation_outbox (event_type, aggregate_id, payload)"
-            " VALUES ('publication_requested', %s, %s)",
-            (attempt_id, Json({"attempt_id": attempt_id})),
-        )
     return PublicationResult(attempt_id, revision.id, "intent", None)
 
 
 def request_publication(revision_id: int, run_id: str) -> PublicationResult:
-    """Persist one authenticated publication intent and its n8n outbox event."""
+    """Persist one authenticated publication intent for the worker."""
     try:
         return _persist_publication_request(revision_id, run_id)
     except PublicationError as exc:

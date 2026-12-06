@@ -22,7 +22,7 @@ Relevant modules:
 `assistance.py` (main review/budget/stages), `suggestions.py` (optional writing),
 `workspace.py` (checks/previews/repair), `revisions.py` (immutable source payloads),
 `validation.py` (seven checks), `publication.py` (activation/compensation),
-`coordination.py` and `worker_api.py` (durable dispatch/private endpoints).
+`worker.py` and `coordination.py` (execution, recovery and cache invalidation).
 
 ## AI review versus optional writing
 
@@ -68,7 +68,7 @@ commits atomically. Modified/unknown applied SQL fails startup. Current migratio
 | 0001 | Guarded revisions/state, source evidence, jobs/events/outbox; legacy backfill |
 | 0002 | Validation runs/results and isolated candidate generation |
 | 0003 | Durable publication attempts and recovery |
-| 0004 | n8n diagnostic execution ID/outbox coordination |
+| 0004 | Historical workflow delivery diagnostics |
 | 0005 | Admin-authored source documents and provenance |
 | 0006 | Guided review persistence |
 | 0007 | Self-service stages, search questions and private jobs |
@@ -83,8 +83,8 @@ are incompatible and must stay disabled during rollback.
 
 ## Deterministic private checks
 
-FastAPI records a validation run and durable jobs/outbox. The Git n8n workflow requests
-these named Python steps. They do not use an LLM. `VALIDATION_DATABASE_URL` must
+FastAPI records a validation run and its ordered jobs in one transaction. The
+Python worker reads these jobs from PostgreSQL. These checks are deterministic. `VALIDATION_DATABASE_URL` must
 differ from `DATABASE_URL`; the serving chunks table is never scratch space.
 
 | Step | What it checks |
@@ -135,14 +135,14 @@ it does not create a source revision or publish anything. Source/index/validator
 changes still require the complete seven checks. A profile change during generation
 also invalidates that attempt.
 Publication rechecks preview freshness before writes, including after a queued
-intent waits for n8n. For runs with previews, named human approval must follow
+intent waits for the worker. For runs with previews, named human approval must follow
 their latest completion; a retry does not reuse approval of the earlier answers.
 
 ## Activation and serving smoke
 
 Publish specifies the exact revision/run. FastAPI atomically stores an authenticated
-intent and outbox event without changing serving content. n8n may invoke only its
-private worker endpoint for that existing intent.
+intent without changing serving content. The worker runs the existing intent
+through the publication guard.
 
 Before live writes, the application checks Ready status, fingerprint/current generation,
 all seven passing results, isolated candidate generation and non-rejecting human review.
@@ -168,7 +168,7 @@ connectivity diagnosis and app restart before further publication. Restored data
 content alone does not clear process-local cached replies.
 
 Retirement is an authenticated direct API action with a reason; it removes entry
-chunks and updates state/projection/generation/audit atomically without n8n.
+chunks and updates state, projection, generation and audit atomically.
 Reactivation creates a validated successor; it is not an active-state toggle.
 
 Full ingestion snapshots generation before reading active revisions, prepares

@@ -254,15 +254,14 @@ preview calls/day. These are app budgets, not provider guarantees or entry count
 The local 500/day demo override does not change the production default.
 Retries also use quota; verify the project's actual allowance before changes.
 
-The production Compose file runs the app, application PostgreSQL, private
-worker, self-hosted n8n and n8n PostgreSQL. The institution's reverse proxy
-handles HTTPS and forwards requests to host port 9000, bound to loopback by
-default. Validation uses a separate database on the application PostgreSQL
-server. A production launcher provisions missing workflow credentials and
-checks application and webhook readiness. Bootstrap jobs initialize the empty
-knowledge index and the validation database. n8n imports and activates the Git
-workflow on startup. Student chat is independent of n8n. n8n sequences
-checks and publication requests. Approval requires a named human reviewer.
+Both Compose files run the app, PostgreSQL and the private Python worker.
+The institution's reverse proxy handles HTTPS and forwards requests to host
+port 9000, bound to loopback by default. Bootstrap jobs initialize the empty
+knowledge index and the separate validation database on the same PostgreSQL
+server. The launcher provisions missing dashboard and worker credentials and
+waits for application and worker readiness. The worker reads durable jobs from
+PostgreSQL and runs validation and authorized publication. It owns the private
+candidate index while processing jobs. Approval requires a named human reviewer.
 
 Use one application worker/instance: short-term rate limiting, request concurrency,
 response cache and legacy usage counters are process-local. Daily IP/chat admission,
@@ -273,8 +272,7 @@ uncertain attempts retain conservative reservations. A protected Paid usage & co
 tab exposes the shared ledger and pause/resume. Environment override and cooldown
 remain independent. See the paid-call section in operations for bounds and Google
 project controls; app estimates are not the provider balance. API admission limits and backup/recovery procedures
-are in [operations](deployment.md). Persistent application records are authoritative;
-n8n execution history and process counters are not audit or billing ledgers.
+are in [operations](deployment.md). PostgreSQL stores the authoritative curation audit and paid-call ledger.
 
 ## Verification boundaries
 

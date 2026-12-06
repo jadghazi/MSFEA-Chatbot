@@ -1,7 +1,6 @@
 """Deterministic validation steps for guarded KB publication.
 
-No step calls an LLM. n8n may sequence these bounded operations, but PostgreSQL
-state and this module remain authoritative.
+The Python worker runs these steps in order. PostgreSQL retains each result.
 """
 
 from __future__ import annotations
@@ -9,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
@@ -190,11 +188,6 @@ def start_validation(revision_id: int) -> str:
                 " VALUES (%s, %s, %s, 'pending')",
                 (f"{run_id}:{step}", run_id, step),
             )
-        conn.execute(
-            "INSERT INTO curation_outbox (event_type, aggregate_id, payload)"
-            " VALUES ('validation_requested', %s, %s)",
-            (run_id, Json({"run_id": run_id, "revision_id": revision_id})),
-        )
         conn.execute(
             "INSERT INTO curation_events (entry_id, revision_id, validation_run_id,"
             " event_type, actor_type, reason)"
@@ -569,7 +562,7 @@ def _regression(dsn: str) -> tuple[bool, dict[str, Any]]:
 
 
 def _save_result(
-    run_id: str, step: str, passed: bool, details: dict[str, Any]
+    run_id: str, revision_id: int, step: str, passed: bool, details: dict[str, Any]
 ) -> None:
     status = "passed" if passed else "failed"
     with _connect() as conn:
@@ -584,15 +577,7 @@ def _save_result(
             " updated_at = now(), last_error = %s WHERE validation_run_id = %s AND step = %s",
             ("succeeded" if passed else "failed", None if passed else json.dumps(details), run_id, step),
         )
-        conn.execute(
-            "UPDATE curation_validation_runs SET status = 'running',"
-            " started_at = COALESCE(started_at, now()) WHERE id = %s AND status = 'pending'",
-            (run_id,),
-        )
         if not passed:
-            revision_id = conn.execute(
-                "SELECT revision_id FROM curation_validation_runs WHERE id = %s", (run_id,)
-            ).fetchone()
             conn.execute(
                 "UPDATE curation_validation_runs SET status = 'failed', completed_at = now(),"
                 " error_code = %s WHERE id = %s",
@@ -603,52 +588,74 @@ def _save_result(
                 " WHERE validation_run_id = %s AND status = 'pending'",
                 (run_id,),
             )
-            if revision_id is not None:
-                conn.execute(
-                    "UPDATE curation_revision_state SET state = 'blocked', reason = %s,"
-                    " state_version = state_version + 1, updated_at = now()"
-                    " WHERE revision_id = %s",
-                    (f"Automatic validation failed: {step}", revision_id[0]),
-                )
-                if step in {"positive_retrieval", "regression"}:
-                    from msfea_bot.curation.workspace import schedule
-                    schedule(conn, run_id, int(revision_id[0]), "repair")
-    _finalize_if_complete(run_id)
+            conn.execute(
+                "UPDATE curation_revision_state SET state = 'blocked',"
+                " reason = %s, state_version = state_version + 1, updated_at = now()"
+                " WHERE revision_id = %s",
+                (f"Automatic validation failed: {step}", revision_id),
+            )
+            if step in {"positive_retrieval", "regression"}:
+                from msfea_bot.curation.workspace import schedule
 
-
-def _finalize_if_complete(run_id: str) -> None:
-    revision, _, _ = _run(run_id)
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT step, status, details FROM curation_validation_results WHERE run_id = %s",
-            (run_id,),
-        ).fetchall()
-        results = {str(row[0]): (str(row[1]), row[2]) for row in rows}
-        if set(results) != set(REQUIRED_STEPS):
-            return
-        failed = [step for step, (status, _) in results.items() if status != "passed"]
-        conflict_flags = results["conflict_review"][1].get("flags", [])
-        if failed:
-            run_status, state = "failed", "blocked"
-            reason = "Automatic validation failed: " + ", ".join(sorted(failed))
-        elif conflict_flags:
-            run_status, state = "passed", "blocked"
-            reason = "Human review required for potential conflicts."
+                schedule(conn, run_id, revision_id, "repair")
         else:
-            run_status, state = "passed", "ready"
-            reason = "Automatic checks passed; mandatory human review is still required."
+            _finalize_if_complete(conn, run_id, revision_id)
+
+
+def _finalize_if_complete(conn: Any, run_id: str, revision_id: int) -> None:
+    rows = conn.execute(
+        "SELECT step, status, details FROM curation_validation_results WHERE run_id = %s",
+        (run_id,),
+    ).fetchall()
+    results = {str(row[0]): (str(row[1]), row[2]) for row in rows}
+    if set(results) != set(REQUIRED_STEPS):
+        return
+    failed = [step for step, (status, _) in results.items() if status != "passed"]
+    conflict_flags = results["conflict_review"][1].get("flags", [])
+    if failed:
+        run_status, state = "failed", "blocked"
+        reason = "Automatic validation failed: " + ", ".join(sorted(failed))
+    elif conflict_flags:
+        run_status, state = "passed", "blocked"
+        reason = "Human review required for potential conflicts."
+    else:
+        run_status, state = "passed", "ready"
+        reason = "Automatic checks passed; mandatory human review is still required."
+    conn.execute(
+        "UPDATE curation_validation_runs SET status = %s, completed_at = now() WHERE id = %s",
+        (run_status, run_id),
+    )
+    conn.execute(
+        "UPDATE curation_revision_state SET state = %s, reason = %s,"
+        " state_version = state_version + 1, updated_at = now() WHERE revision_id = %s",
+        (state, reason, revision_id),
+    )
+    if run_status == "passed":
+        from msfea_bot.curation.workspace import schedule
+        schedule(conn, run_id, revision_id, "preview")
+
+
+def _is_current(run_id: str, revision: Revision, fingerprint: str) -> bool:
+    if validation_fingerprint(revision) == fingerprint:
+        return True
+    with _connect() as conn:
         conn.execute(
-            "UPDATE curation_validation_runs SET status = %s, completed_at = now() WHERE id = %s",
-            (run_status, run_id),
+            "UPDATE curation_validation_runs SET status = 'stale', completed_at = now()"
+            " WHERE id = %s",
+            (run_id,),
         )
         conn.execute(
-            "UPDATE curation_revision_state SET state = %s, reason = %s,"
+            "UPDATE curation_revision_state SET state = 'blocked',"
+            " reason = 'Validation fingerprint is stale; rerun all checks.',"
             " state_version = state_version + 1, updated_at = now() WHERE revision_id = %s",
-            (state, reason, revision.id),
+            (revision.id,),
         )
-        if run_status == "passed":
-            from msfea_bot.curation.workspace import schedule
-            schedule(conn, run_id, revision.id, "preview")
+        conn.execute(
+            "UPDATE curation_jobs SET status = 'cancelled', updated_at = now()"
+            " WHERE validation_run_id = %s AND status IN ('pending', 'leased')",
+            (run_id,),
+        )
+    return False
 
 
 def execute_step(run_id: str, step: str, validation_database_url: str | None = None) -> None:
@@ -656,14 +663,14 @@ def execute_step(run_id: str, step: str, validation_database_url: str | None = N
         raise ValueError(f"unknown validation step: {step}")
     with _connect() as conn:
         job = conn.execute(
-            "SELECT j.status, r.status FROM curation_jobs j"
+            "SELECT j.status, r.status, j.available_at <= now() FROM curation_jobs j"
             " JOIN curation_validation_runs r ON r.id = j.validation_run_id"
             " WHERE j.validation_run_id = %s AND j.step = %s FOR UPDATE",
             (run_id, step),
         ).fetchone()
         if job is None:
             raise ValueError("validation job does not exist")
-        if job[0] != "pending" or job[1] not in {"pending", "running"}:
+        if job[0] != "pending" or job[1] not in {"pending", "running"} or not job[2]:
             raise ValueError(f"validation step is not pending (job={job[0]}, run={job[1]})")
         conn.execute(
             "UPDATE curation_jobs SET status = 'leased', lease_expires_at = now() + interval '15 minutes',"
@@ -671,25 +678,13 @@ def execute_step(run_id: str, step: str, validation_database_url: str | None = N
             " WHERE validation_run_id = %s AND step = %s",
             (run_id, step),
         )
+        conn.execute(
+            "UPDATE curation_validation_runs SET status = 'running',"
+            " started_at = now() WHERE id = %s AND status = 'pending'",
+            (run_id,),
+        )
     revision, fingerprint, candidate_generation = _run(run_id)
-    if validation_fingerprint(revision) != fingerprint:
-        with _connect() as conn:
-            conn.execute(
-                "UPDATE curation_validation_runs SET status = 'stale', completed_at = now()"
-                " WHERE id = %s",
-                (run_id,),
-            )
-            conn.execute(
-                "UPDATE curation_revision_state SET state = 'blocked',"
-                " reason = 'Validation fingerprint is stale; rerun all checks.',"
-                " state_version = state_version + 1, updated_at = now() WHERE revision_id = %s",
-                (revision.id,),
-            )
-            conn.execute(
-                "UPDATE curation_jobs SET status = 'cancelled', updated_at = now()"
-                " WHERE validation_run_id = %s AND status IN ('pending', 'leased')",
-                (run_id,),
-            )
+    if not _is_current(run_id, revision, fingerprint):
         return
     dsn = _validation_database_url(validation_database_url)
     if step == "schema_source":
@@ -725,7 +720,7 @@ def execute_step(run_id: str, step: str, validation_database_url: str | None = N
             try:
                 assisted_related, assisted_flags = revision_findings(revision.id)
             except ValueError as exc:
-                _save_result(run_id, step, False, {"errors": [str(exc)]})
+                _save_result(run_id, revision.id, step, False, {"errors": [str(exc)]})
                 return
             present = {item["id"] for item in related}
             related.extend(item for item in assisted_related if item["id"] not in present)
@@ -744,75 +739,58 @@ def execute_step(run_id: str, step: str, validation_database_url: str | None = N
             passed, details = _unknown_department(revision, dsn)
         else:
             passed, details = _regression(dsn)
-    _save_result(run_id, step, passed, details)
+    _save_result(run_id, revision.id, step, passed, details)
 
 
-def execute_step_idempotent(
-    run_id: str,
-    step: str,
-    idempotency_key: str,
-    workflow_execution_id: str = "",
-) -> dict[str, Any]:
-    """Execute one n8n-requested step, returning an existing durable result on replay."""
-    expected_key = f"{run_id}:{step}"
-    if idempotency_key != expected_key:
-        raise ValueError("idempotency key does not match validation run and step")
+def process_next_validation() -> bool:
+    """Advance the oldest active run by one step, retaining its private index."""
     with _connect() as conn:
-        existing = conn.execute(
-            "SELECT status FROM curation_validation_results"
-            " WHERE run_id = %s AND step = %s",
-            (run_id, step),
+        if conn.execute(
+            "SELECT 1 FROM curation_workspace_jobs WHERE status IN ('queued', 'running') LIMIT 1"
+        ).fetchone():
+            return False
+        run = conn.execute(
+            "SELECT id, revision_id FROM curation_validation_runs"
+            " WHERE status IN ('pending', 'running') ORDER BY (status = 'running') DESC,"
+            " created_at, id LIMIT 1"
         ).fetchone()
-        if existing is not None:
-            return {"run_id": run_id, "step": step, "status": str(existing[0]),
-                    "idempotent": True}
-        job = conn.execute(
-            "SELECT status, available_at FROM curation_jobs"
-            " WHERE validation_run_id = %s AND step = %s",
-            (run_id, step),
-        ).fetchone()
-        if job is None:
-            raise ValueError("validation job does not exist")
-        if job[0] == "leased":
-            raise ValueError("validation step is already leased")
-        if job[0] != "pending" or job[1] > datetime.now(timezone.utc):
-            raise ValueError("validation step is not ready for execution")
-        if workflow_execution_id:
-            conn.execute(
-                "UPDATE curation_validation_runs SET workflow_execution_id = %s"
-                " WHERE id = %s AND (workflow_execution_id IS NULL"
-                " OR workflow_execution_id = %s)",
-                (workflow_execution_id, run_id, workflow_execution_id),
-            )
+        if run is None:
+            return False
+        run_id = str(run[0])
+        jobs = {
+            row[0]: (row[1], row[2])
+            for row in conn.execute(
+                "SELECT step, status, available_at <= now() FROM curation_jobs"
+                " WHERE validation_run_id = %s",
+                (run_id,),
+            ).fetchall()
+        }
+    # A run created by an older release may have saved all results before crashing
+    # between the last result and finalization.
+    step = next((name for name in REQUIRED_STEPS if jobs.get(name, (None,))[0] != "succeeded"), None)
+    if step is None:
+        revision, fingerprint, _ = _run(run_id)
+        if _is_current(run_id, revision, fingerprint):
+            with _connect() as conn:
+                _finalize_if_complete(conn, run_id, int(run[1]))
+        return True
+    if jobs.get(step) != ("pending", True):
+        return False
     try:
         execute_step(run_id, step)
     except Exception as exc:
         with _connect() as conn:
-            job = conn.execute(
-                "SELECT attempts FROM curation_jobs"
-                " WHERE validation_run_id = %s AND step = %s FOR UPDATE",
-                (run_id, step),
-            ).fetchone()
-            attempts = int(job[0]) if job else 0
-            if attempts < 3:
-                conn.execute(
-                    "UPDATE curation_jobs SET status = 'pending',"
-                    " lease_expires_at = NULL, available_at = now() + (%s * interval '1 second'),"
-                    " last_error = %s, updated_at = now()"
-                    " WHERE validation_run_id = %s AND step = %s AND status = 'leased'",
-                    (min(60, 2**attempts), type(exc).__name__, run_id, step),
-                )
+            conn.execute(
+                "UPDATE curation_jobs SET"
+                " status = CASE WHEN attempts < 3 THEN 'pending' ELSE 'leased' END,"
+                " available_at = now() + power(2, attempts) * interval '1 second',"
+                " lease_expires_at = CASE WHEN attempts < 3 THEN NULL ELSE now() END,"
+                " last_error = %s, updated_at = now()"
+                " WHERE validation_run_id = %s AND step = %s AND status = 'leased'",
+                (type(exc).__name__, run_id, step),
+            )
         raise
-    with _connect() as conn:
-        result = conn.execute(
-            "SELECT status FROM curation_validation_results"
-            " WHERE run_id = %s AND step = %s",
-            (run_id, step),
-        ).fetchone()
-    if result is None:
-        raise RuntimeError("validation step completed without a durable result")
-    return {"run_id": run_id, "step": step, "status": str(result[0]),
-            "idempotent": False}
+    return True
 
 
 def record_human_review(
@@ -915,7 +893,7 @@ def validation_runs() -> list[dict[str, Any]]:
     from msfea_bot.curation.explanations import explain_regression
     with _connect() as conn:
         runs = conn.execute(
-            "SELECT id, revision_id, fingerprint, status, workflow_execution_id,"
+            "SELECT id, revision_id, fingerprint, status,"
             " error_code, candidate_generation, created_at, started_at, completed_at"
             " FROM curation_validation_runs ORDER BY created_at DESC"
         ).fetchall()
@@ -954,12 +932,11 @@ def validation_runs() -> list[dict[str, Any]]:
             "revision_id": int(row[1]),
             "fingerprint": str(row[2]),
             "status": str(row[3]),
-            "workflow_execution_id": row[4],
-            "error_code": row[5],
-            "candidate_generation": row[6],
-            "created_at": row[7].isoformat(),
-            "started_at": row[8].isoformat() if row[8] else None,
-            "completed_at": row[9].isoformat() if row[9] else None,
+            "error_code": row[4],
+            "candidate_generation": row[5],
+            "created_at": row[6].isoformat(),
+            "started_at": row[7].isoformat() if row[7] else None,
+            "completed_at": row[8].isoformat() if row[8] else None,
             "results": results_by_run.get(str(row[0]), []),
             "reviews": reviews_by_run.get(str(row[0]), []),
         }

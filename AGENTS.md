@@ -66,9 +66,9 @@ business workflows without an explicit scope decision.
   the widget. The standalone frontend reuses it.
 - Docker/Compose behind the institution's HTTPS reverse proxy. Secrets stay in
   the environment. See `src/msfea_bot/config.py` and `.env.example` for settings.
-- The existing private Python curation worker and self-hosted n8n coordinate
-  durable checks/publication. n8n does not answer student questions, decide policy
-  or authorize writes. Its separate PostgreSQL 17 database is workflow storage.
+- A private Python curation worker runs durable checks and authenticated
+  publication requests from application PostgreSQL. Candidate validation uses
+  a separate database on the same server.
 
 ## 4. Evaluation and verification
 

@@ -741,7 +741,7 @@ def admin_discard_draft(req: DiscardDraftRequest, _: None = Depends(require_admi
 def admin_curated_retire(
     req: RetireCuratedRequest, _: None = Depends(require_admin)
 ) -> dict[str, bool | str]:
-    """Atomically retire the active revision; n8n availability is irrelevant."""
+    """Atomically retire the active revision."""
     try:
         generation = retire_entry(req.id, req.reason, invalidate_cache=_guard.invalidate)
     except PublicationError as exc:

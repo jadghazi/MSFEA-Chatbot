@@ -41,11 +41,11 @@ human agreement on the evaluation rubric and acceptable residual failure cases.
   one command. Normalization/approval are separate steps.
 - The configured embedding fingerprint matches the serving index; `/ready` passes.
 - Public HTTPS works and only the edge proxy exposes production service ports.
-  Internal routes, databases, worker and n8n stay private.
+  Internal routes, databases and the Python worker stay private.
 - The LLM adapter boundary is retained. Gemini is currently implemented;
   cross-vendor portability requires another tested adapter.
 - Backups include admin source revisions, audit, interactions and feedback, plus
-  separate n8n storage and recoverable encryption key. Off-VM copies and isolated
+  recoverable deployment credentials. Off-VM copies and isolated
   restoration are required.
 - Deployment and publication recovery are documented; a named institutional
   engineering maintainer and CDC policy owner must be confirmed for handover.

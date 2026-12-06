@@ -13,7 +13,7 @@ These items are not authorization to implement them automatically.
 | Close known retrieval/evidence misses | Inspect failures from the current golden/faculty gates, add independently sourced probes and show improvement without department/condition regressions |
 | Institutional handover and AUB embedding | Confirm maintenance/policy owners, escalation contacts, approved provider/quota, host page/CORS and integration acceptance |
 | Keep sources current | Obtain policy-owner review of outdated source versions, image-only/extraction gaps and future faculty decisions; retain dated provenance |
-| Verify ongoing off-VM recovery | Confirm current application/n8n dumps and encryption key are recoverable; rehearse restores on isolated databases |
+| Verify ongoing off-VM recovery | Confirm application backups and credentials are recoverable and rehearse restores on isolated databases |
 
 ## Engineering follow-ups requiring evidence
 

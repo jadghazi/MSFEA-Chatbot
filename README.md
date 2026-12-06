@@ -35,7 +35,7 @@ automatically. Set `DEV_HOST_PORT` for an alternate local port. The widget scrip
 `/widget/widget.js`; `data-layout="standalone"` selects its page layout.
 
 The development file starts the app and database by default. Full Studio AI
-review, private checks and publication use the worker and n8n services in the
+review, private checks and publication use the private Python worker in the
 [production deployment](docs/deployment.md). For Python development use Python
 3.12+, `pip install -e ".[dev,gemini]"` and the
 [isolated development workflow](docs/development.md).
@@ -48,7 +48,7 @@ review, private checks and publication use the worker and n8n services in the
 | `src/msfea_bot/retrieval/` | Department-aware hybrid search and vector storage |
 | `src/msfea_bot/generation/`, `src/msfea_bot/llm/` | Conversation routing, grounded answers, provider adapter |
 | `src/msfea_bot/api/`, `widget/`, `frontend/`, `dashboard/` | API, dashboard, widget and standalone page |
-| `src/msfea_bot/curation/`, `n8n/` | Immutable revisions, private assistance, checks and publication |
+| `src/msfea_bot/curation/` | Immutable revisions, private assistance, checks and publication |
 | `src/msfea_bot/observability/`, `src/msfea_bot/experience/` | Anonymized interaction review, usage and experience feedback |
 | `eval/`, `tests/` | Evaluation datasets, result evidence and regression tests |
 | `deploy/`, `docker-compose*.yml` | Reverse proxy templates, deployment, backups and isolated development |

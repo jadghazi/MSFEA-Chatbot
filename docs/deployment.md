@@ -11,13 +11,14 @@ releases and their serving topology.
 - **Upstream port.** Production publishes the app at `127.0.0.1:9000` by
   default for Caddy on the Docker host. For a proxy that cannot reach host
   loopback, follow the [private address setup](#https-cors-and-worker-count).
-- **Compose files.** The repository has two standalone Compose files. Use
+- **Compose files.** The repository has two Compose entry points. Use
   [docker-compose.prod.yml](../docker-compose.prod.yml) on the department server
   and [docker-compose.dev.yml](../docker-compose.dev.yml) for local development.
+  Development extends the production services and adds a disposable test profile.
 
 1. Check out the approved `main` release on the Docker host. Reserve port 9000
    and confirm the public hostname and upstream address with IT. The host needs
-   Bash, Docker with the Compose v2 plugin and outbound access for image builds
+   Bash, Docker with the Compose v2.24.4 or later plugin and outbound access for image builds
    and Gemini. From the repository root, create a private `.env` if it is missing.
 
    ```bash
@@ -34,14 +35,13 @@ releases and their serving topology.
    bash deploy/up.sh
    ```
 
-   The launcher records the Git SHA, generates missing internal credentials and
-   a dashboard token, validates the Compose file, and waits for health checks
-   and both private Studio webhooks. The build downloads local language models
-   on the first run. The `kb-init` job populates an empty index from reviewed
-   knowledge files, and `validation-db-init` creates the separate Studio
-   validation database. Both complete with `Exited (0)`. n8n imports and activates
-   the bundled workflow at startup. The dashboard token is available in `.env`
-   unless provided through the operator's environment. Back up `.env` securely.
+   The launcher records the Git SHA, generates a dashboard token and private
+   worker token if missing, and waits for the app and worker to become healthy.
+   The first build downloads the local language models. The `kb-init` job
+   populates an empty index from reviewed files, and `validation-db-init`
+   creates the separate validation database. Both jobs complete with `Exited (0)`.
+   The dashboard token is available in `.env` unless supplied through the operator's
+   environment. Back up `.env` securely.
 4. Add the [example Caddy site block](../deploy/Caddyfile) to the department's
    existing configuration. Replace the example hostname with the assigned
    hostname and use the upstream address chosen in step 1. Have the proxy
@@ -67,28 +67,25 @@ releases and their serving topology.
 The [environment template](../.env.example) sets the approved student profile.
 [App settings](../src/msfea_bot/config.py) lists optional overrides, including
 staff model, usage limits and safety settings. Keep real secrets in `.env` or the
-operator's secret store. The launcher preserves configured `ADMIN_TOKEN`,
-`CURATION_WORKER_TOKEN`, `N8N_WEBHOOK_SECRET`, `N8N_DB_PASSWORD` and
-`N8N_ENCRYPTION_KEY` on subsequent runs. Restore the existing n8n password and
-encryption key if the corresponding database volume already exists.
+operator's secret store. The launcher preserves configured `ADMIN_TOKEN`
+and `CURATION_WORKER_TOKEN` on subsequent runs. Existing `.env` files can be reused.
 
 The deployed paid student profile uses `LLM_MODEL=gemini-3.8-flash`,
 `LLM_MAX_OUTPUT_TOKENS=4096`, `LLM_GEMINI_THINKING_LEVEL=medium` and
 `LLM_GEMINI_USE_SAMPLING_PARAMS=false`. The limit includes reasoning and visible
 output. Staff assistance remains `CURATION_LLM_MODEL=gemini-3.1-flash-lite`;
 actual student previews use the student profile. Rotate only the intended provider
-key/configuration fields; preserve production database, admin, workflow and domain
+key/configuration fields; preserve production database, admin, worker and domain
 settings. See the [dated rollout](archive/oracle-paid-release-20261008.md).
 
-The standalone production Compose file starts the app, PostgreSQL/pgvector, the
-private worker, self-hosted n8n and n8n's PostgreSQL 17 database. Validation uses
-the separate `msfea_validation` database on application PostgreSQL.
+Production runs the app, one PostgreSQL/pgvector container and a private Python
+worker. Studio records and the serving index live in `msfea`. Validation uses
+the separate `msfea_validation` database on the same PostgreSQL server.
 
 The app is the only service with a published port. It serves on host port 9000
-and keeps its internal container port 8000. Keep databases, the worker and n8n
-private. Never give n8n a Docker socket, shell node or application DB credentials.
-n8n's internal network has no external egress. The worker connects the application
-and workflow networks. Student chat runs independently of n8n.
+and keeps its internal container port 8000. The Python worker has no HTTP listener.
+It reads jobs from PostgreSQL and uses a token to invalidate the app's serving
+cache after publication.
 
 ## Release procedure
 
@@ -98,8 +95,8 @@ so it continues to use the same volumes. If migrating a release with bundled
 Caddy, coordinate its retirement and the proxy cutover with the operator. Keep
 synthetic demo data and developer databases out of production.
 
-1. Check CPU/RAM/disk capacity and fresh application/n8n backups. Preserve off-VM
-   copies and the encryption key; rehearse schema/image changes on isolated restores.
+1. Check CPU/RAM/disk capacity and take an application backup. Preserve an off-VM
+   copy and rehearse schema/image changes on an isolated restore.
 2. Check out the exact release commit. The launcher records its SHA in `APP_COMMIT`.
    Git/build files must be readable by the non-root image user: use normal
    `umask 022` for checkout/build and restrict secrets/backups separately.
@@ -107,8 +104,12 @@ synthetic demo data and developer databases out of production.
    Startup applies pending checksum-verified curation migrations. Current code has
    migrations 0001–0009; never modify already-applied SQL files. Rollbacks must
    retain recognition of applied migrations, including the discarded-draft state.
-4. Run the same production entry point for updates. It checks the existing index
-   without rebuilding it when the configured embedding model still matches.
+4. Run the production launcher. It reuses the existing database volume and index
+   when the configured embedding model still matches. The launcher removes obsolete
+   service containers for this Compose project and keeps their volumes available
+   for rollback. Allow time for any active staff publication to finish before the
+   upgrade. A pending draft whose checks used a prior release requires fresh
+   validation and approval.
 
 ```bash
 bash deploy/up.sh
@@ -246,54 +247,38 @@ For rollback, build a reviewed revert retaining migration 0008 and the guard, or
 restore the pre-release backup with an explicit plan for any subsequent writes.
 Never delete usage rows or migration history just to resume spend or start old code.
 
-## n8n import and workflow recovery
+## Knowledge Studio worker recovery
 
-The exported workflow is [kb-publication-guard.json](../n8n/workflows/kb-publication-guard.json).
-On container startup, n8n imports the Git workflow and activates it before
-serving. The launcher recreates n8n when deploying a new Git revision so the
-bundled workflow takes effect. To reapply the workflow on the current revision,
-restart n8n and rerun the launcher to check both private endpoints:
+Inspect the worker without stopping student chat.
 
 ```bash
-docker compose -f docker-compose.prod.yml restart n8n
-bash deploy/up.sh
+docker compose -f docker-compose.prod.yml logs --tail=100 curation-worker
+docker compose -f docker-compose.prod.yml restart curation-worker
 ```
 
-n8n process health does not prove webhook activation; short startup 404s are retried
-by the durable outbox. Workflows accept only existing validation/publication IDs.
-
-Maintain the workflow export in Git. The production runner uses the private
-network and starts with its UI disabled.
-
-If n8n is down, leave app/db serving. Stop only the worker if dispatch must pause;
-drafts/jobs/intents remain in PostgreSQL. Restore the n8n database and its
-credentials, start n8n, verify private webhooks, then resume the worker.
-
-Inspect `curation_outbox`, `curation_jobs`, `curation_validation_runs`,
-`curation_publication_attempts` and `curation_events`. Delivery retries default
-to eight attempts; delivered-but-unfinished work can replay after 20 minutes.
-A terminal outbox event needs investigation. Only after verifying its run/intent
-remains valid may an operator requeue that exact event and record the incident.
-Stale/timed-out checks need fresh validation. Never directly mark results passed
-or set a revision active.
+The worker recovers interrupted validation jobs on startup. Inspect
+`curation_jobs`, `curation_validation_runs`, `curation_publication_attempts`
+and `curation_events` for durable status. Start fresh validation for stale or
+timed-out checks. A publication interrupted after commit is reconciled against
+its saved predecessor. Never directly mark results passed or set a revision active.
 
 ## Backups and restore
 
 Application backups contain source revisions, audit/workflow records, interactions,
-ratings and experience feedback as well as derived chunks. n8n storage is separate;
-its execution history is not the application audit.
+ratings and experience feedback as well as derived chunks. The separate validation
+index can be rebuilt from reviewed files and application revisions.
 
-Run both scripts from the checkout using the running stack's Compose project.
+Run the backup from the checkout using the running stack's Compose project.
 If the project was given a custom name, set `COMPOSE_PROJECT_NAME` to that name.
 
 ```bash
 ./deploy/backup.sh
-./deploy/backup-n8n.sh
 ```
 
 Use the institution's backup scheduler. For systemd, adapt the account and paths
 in the [example service](../deploy/systemd/msfea-chatbot-backup.service) before
-installing the timer:
+installing the timer. Reinstall the unit after upgrading an existing installation
+that uses this timer so the host runs the current backup command:
 
 ```bash
 sudo ./deploy/install-backup-timer.sh
@@ -302,16 +287,19 @@ systemctl list-timers msfea-chatbot-backup.timer --no-pager
 ```
 
 The systemd timer runs at 02:00 in the VM's local timezone, with up to 15 minutes'
-random delay, catches up after downtime and retains 14 days locally. Verify both
-dumps and copy them off the VM. Keep `N8N_ENCRYPTION_KEY` recoverable separately.
+random delay, catches up after downtime and retains 14 days locally. Verify the
+dump and copy it off the VM. Keep deployment secrets recoverable separately.
 
 Rehearse restoration in disposable databases with `psql -v ON_ERROR_STOP=1` and
-validate records/workflow import. [restore.sh](../deploy/restore.sh) is destructive
+verify restored revisions, approval records and the serving index. [restore.sh](../deploy/restore.sh) is destructive
 and targets the configured application database; do not use it as a routine
 rollback or an isolated-restore command without adapting the target deliberately.
 Old full-database restoration can erase newer interactions and approvals.
 
-Prefer migration-compatible image rollback. Older direct-write admin endpoints
+Prefer migration-compatible image rollback. Before reverting the worker release,
+let it finish queued publications and checks or have staff rerun unfinished checks
+under the restored release. Retain the prior Compose volumes and credentials
+until the upgrade is accepted. Older direct-write admin endpoints
 must stay disabled; additive tables do not make old admin behavior safe.
 [The curation contract](curation.md) details compensation after failed activation.
 

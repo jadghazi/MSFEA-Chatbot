@@ -172,7 +172,7 @@ def test_publish_is_atomic_review_bound_and_idempotent(
 
 @pytest.mark.skipif(not _db_available(), reason="PostgreSQL not reachable")
 def test_publication_intent_cannot_expose_draft_before_worker_execution(
-    publication_database: str,
+    publication_database: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entry_id, revision_id = create_draft(_payload())
     run_id = _authorize(revision_id)
@@ -185,22 +185,20 @@ def test_publication_intent_cannot_expose_draft_before_worker_execution(
     assert duplicate_intent.attempt_id == intent.attempt_id
     assert _active_and_chunks(entry_id) == (None, [])
     assert indexed_generation() == before_generation
-    with psycopg.connect(settings.database_url, autocommit=True) as conn:
-        outbox = conn.execute(
-            "SELECT count(*) FROM curation_outbox WHERE event_type = 'publication_requested'"
-            " AND aggregate_id = %s",
-            (intent.attempt_id,),
-        ).fetchone()
-    assert outbox == (1,)
-
     with pytest.raises(PublicationError, match="does not exist"):
         execute_publication_intent(str(uuid4()), smoke=lambda _: (True, "unused"))
     assert _active_and_chunks(entry_id) == (None, [])
 
-    result = execute_publication_intent(
-        intent.attempt_id, smoke=lambda _: (True, "passed")
-    )
-    assert result.status == "active"
+    from msfea_bot.curation import worker
+
+    def execute_with_smoke(attempt_id: str, *, invalidate_cache: worker.CacheInvalidator):
+        return execute_publication_intent(
+            attempt_id, invalidate_cache=invalidate_cache, smoke=lambda _: (True, "passed")
+        )
+
+    monkeypatch.setattr(worker, "execute_publication_intent", execute_with_smoke)
+    assert worker.process_next_publication(invalidate_cache=lambda: None)
+    assert not worker.process_next_publication(invalidate_cache=lambda: None)
     assert execute_publication_intent(intent.attempt_id).idempotent
     assert _active_and_chunks(entry_id)[0] == revision_id
 

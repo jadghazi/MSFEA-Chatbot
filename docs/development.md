@@ -23,14 +23,15 @@ For host development use Python 3.12+, install `pip install -e ".[dev,gemini]"`,
 provide PostgreSQL/pgvector, and install the local spaCy model. Docker is the
 preferred reproducible runtime; the image bakes pinned embeddings and local NER.
 
-Use `docker-compose.dev.yml` for local chat and tests. It initializes an empty
-knowledge index and serves at `http://127.0.0.1:9000` by default. For a full Studio
-review, use `bash deploy/up.sh` from a separate checkout with a disposable `.env`
-and `COMPOSE_PROJECT_NAME=msfea-studio-review`. Use that project name for cleanup
-to keep database volumes isolated. Set `DEV_HOST_PORT=9001` when running local
-chat alongside a production review on the same host.
+Run `bash deploy/up.sh dev` for local chat and Studio. Development extends
+the production service definitions, disables trust in forwarding headers and
+serves at `http://127.0.0.1:9000` by default. Set `DEV_HOST_PORT=9001` and use
+a separate Compose project name, such as `msfea-studio-review`, to run alongside
+a production review without sharing database volumes. For offline development
+set `LLM_CALLS_ENABLED=false` in the local `.env`.
 
-Build the persistent development image after dependency/image changes:
+Build the persistent test image after dependency/image changes. For a new
+checkout, first copy `.env.example` to `.env` for the test service.
 
 ```bash
 docker compose -f docker-compose.dev.yml build dev

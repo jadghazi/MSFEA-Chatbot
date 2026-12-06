@@ -1,49 +1,33 @@
-# Local chatbot and isolated tests. See docs/development.md for commands.
-x-app: &app
-  build: .
-  env_file: .env
-
+# Local chatbot and Studio use the production services. The test profile is disposable.
 services:
   db:
-    image: pgvector/pgvector:pg16
-    environment:
-      POSTGRES_USER: msfea
-      POSTGRES_PASSWORD: msfea
-      POSTGRES_DB: msfea
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U msfea -d msfea"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    restart: unless-stopped
+    extends:
+      file: docker-compose.prod.yml
+      service: db
 
   kb-init:
-    <<: *app
-    command: ["python", "-m", "msfea_bot.skeleton", "init-index"]
-    environment:
-      DATABASE_URL: postgresql://msfea:msfea@db:5432/msfea
-      OMP_NUM_THREADS: "2"
-      MKL_NUM_THREADS: "2"
-    depends_on:
-      db:
-        condition: service_healthy
-    healthcheck:
-      disable: true
-    restart: "no"
+    extends:
+      file: docker-compose.prod.yml
+      service: kb-init
 
   app:
-    <<: *app
+    extends:
+      file: docker-compose.prod.yml
+      service: app
     environment:
-      DATABASE_URL: postgresql://msfea:msfea@db:5432/msfea
-      WARM_MODELS_ON_STARTUP: "true"
-    depends_on:
-      kb-init:
-        condition: service_completed_successfully
-    ports:
+      TRUST_PROXY_HEADERS: "false"
+    ports: !override
       - "127.0.0.1:${DEV_HOST_PORT:-9000}:8000"
-    restart: unless-stopped
+
+  validation-db-init:
+    extends:
+      file: docker-compose.prod.yml
+      service: validation-db-init
+
+  curation-worker:
+    extends:
+      file: docker-compose.prod.yml
+      service: curation-worker
 
   # Tests rebuild the chunks table repeatedly. Keep them on an isolated, disposable
   # database so running pytest can never replace the KB used by the local demo.

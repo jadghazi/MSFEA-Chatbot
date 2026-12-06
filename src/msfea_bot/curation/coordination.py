@@ -1,11 +1,9 @@
-"""Durable n8n outbox dispatch, reconciliation, and fixed internal callbacks."""
+"""Recover interrupted curation jobs and coordinate with the serving cache."""
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from typing import Any, Callable
-from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 import psycopg
@@ -14,142 +12,32 @@ from psycopg.types.json import Json
 from msfea_bot.config import settings
 
 UrlOpen = Callable[..., Any]
-_ROUTES = {
-    "validation_requested": "/webhook/kb-validation",
-    "publication_requested": "/webhook/kb-publication",
-}
 
 
 def _connect() -> Any:
     return psycopg.connect(settings.database_url, autocommit=False, connect_timeout=5)
 
 
-def _require_coordination_secrets() -> None:
-    if not settings.curation_worker_token or not settings.n8n_webhook_secret:
-        raise RuntimeError("curation worker and n8n webhook secrets must be configured")
-
-
-def dispatch_once(opener: UrlOpen = urlopen) -> bool:
-    """Lease and deliver one fixed-destination outbox event."""
-    _require_coordination_secrets()
+def reconcile(*, interrupted: bool = False) -> dict[str, int]:
+    """Recover expired work. On startup the exclusive worker also reclaims old leases."""
     with _connect() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(820261005)")
-        row = conn.execute(
-            "SELECT id, event_type, aggregate_id, payload, attempts"
-            " FROM curation_outbox WHERE status IN ('pending', 'failed')"
-            " AND available_at <= now() AND attempts < %s"
-            " AND (event_type <> 'validation_requested' OR ("
-            " NOT EXISTS (SELECT 1 FROM curation_workspace_jobs WHERE status IN ('queued','running'))"
-            " AND NOT EXISTS (SELECT 1 FROM curation_validation_runs r"
-            " WHERE r.id <> curation_outbox.aggregate_id AND r.status='running')"
-            " AND NOT EXISTS (SELECT 1 FROM curation_outbox other WHERE other.event_type='validation_requested'"
-            " AND other.id <> curation_outbox.id AND other.status IN ('delivering','delivered')"
-            " AND EXISTS (SELECT 1 FROM curation_validation_runs r WHERE r.id=other.aggregate_id"
-            " AND r.status IN ('pending','running')))"
-            " ))"
-            " ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1",
-            (settings.curation_outbox_max_attempts,),
-        ).fetchone()
-        if row is None:
-            return False
-        event_id = int(row[0])
-        event_type = str(row[1])
-        route = _ROUTES.get(event_type)
-        if route is None:
+        if interrupted:
             conn.execute(
-                "UPDATE curation_outbox SET status = 'failed', attempts = attempts + 1,"
-                " last_error = 'unsupported_event_type', available_at = 'infinity'"
-                " WHERE id = %s",
-                (event_id,),
+                "UPDATE curation_workspace_jobs SET lease_expires_at = now()"
+                " WHERE status = 'running'"
             )
-            return True
-        attempts = int(row[4]) + 1
-        conn.execute(
-            "UPDATE curation_outbox SET status = 'delivering', attempts = %s,"
-            " lease_expires_at = now() + interval '2 minutes', last_error = NULL"
-            " WHERE id = %s",
-            (attempts, event_id),
-        )
-    body = json.dumps(
-        {
-            "event_id": event_id,
-            "event_type": event_type,
-            "aggregate_id": str(row[2]),
-            **dict(row[3]),
-        },
-        separators=(",", ":"),
-    ).encode()
-    request = Request(
-        settings.n8n_base_url.rstrip("/") + route,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-Webhook-Secret": settings.n8n_webhook_secret,
-            "X-Idempotency-Key": f"outbox:{event_id}",
-        },
-    )
-    error: str | None = None
-    try:
-        with opener(request, timeout=10) as response:
-            if not 200 <= int(response.status) < 300:
-                error = f"http_{response.status}"
-    except HTTPError as exc:
-        error = f"http_{exc.code}"
-    except (URLError, TimeoutError, OSError) as exc:
-        error = type(exc).__name__
-    with _connect() as conn:
-        if error is None:
-            conn.execute(
-                "UPDATE curation_outbox SET status = 'delivered', delivered_at = now(),"
-                " lease_expires_at = NULL WHERE id = %s AND status = 'delivering'",
-                (event_id,),
-            )
-        else:
-            delay = min(300, 2**attempts)
-            conn.execute(
-                "UPDATE curation_outbox SET status = 'failed', lease_expires_at = NULL,"
-                " available_at = now() + (%s * interval '1 second'), last_error = %s"
-                " WHERE id = %s AND status = 'delivering'",
-                (delay, error, event_id),
-            )
-    return True
-
-
-def reconcile() -> dict[str, int]:
-    """Recover expired leases and fail closed on abandoned validation runs."""
-    with _connect() as conn:
-        # A webhook acknowledges receipt before n8n finishes. If the execution
-        # disappears, replay the same IDs; worker endpoints are idempotent.
-        conn.execute(
-            "UPDATE curation_outbox o SET status = 'failed', available_at = now(),"
-            " last_error = 'uncompleted_workflow', delivered_at = NULL"
-            " WHERE o.status = 'delivered' AND o.attempts < %s"
-            " AND o.delivered_at < now() - interval '20 minutes'"
-            " AND ((o.event_type = 'validation_requested' AND EXISTS ("
-            "   SELECT 1 FROM curation_validation_runs r"
-            "   WHERE r.id = o.aggregate_id AND r.status IN ('pending', 'running')"
-            " )) OR (o.event_type = 'publication_requested' AND EXISTS ("
-            "   SELECT 1 FROM curation_publication_attempts a"
-            "   WHERE a.id = o.aggregate_id AND a.status = 'intent'"
-            " )))",
-            (settings.curation_outbox_max_attempts,),
-        )
-        outbox = conn.execute(
-            "UPDATE curation_outbox SET status = 'failed', lease_expires_at = NULL,"
-            " available_at = now(), last_error = 'expired_delivery_lease'"
-            " WHERE status = 'delivering' AND lease_expires_at < now()"
-        ).rowcount
         retry_jobs = conn.execute(
             "UPDATE curation_jobs SET status = 'pending', lease_expires_at = NULL,"
             " available_at = now(), last_error = 'expired_worker_lease', updated_at = now()"
-            " WHERE status = 'leased' AND lease_expires_at < now() AND attempts < 3"
+            " WHERE status = 'leased' AND (lease_expires_at <= now() OR %s) AND attempts < 3",
+            (interrupted,),
         ).rowcount
         timed_jobs = conn.execute(
             "UPDATE curation_jobs SET status = 'timed_out', lease_expires_at = NULL,"
             " last_error = 'retry_budget_exhausted', updated_at = now()"
-            " WHERE status = 'leased' AND lease_expires_at < now() AND attempts >= 3"
-            " RETURNING validation_run_id, step"
+            " WHERE status = 'leased' AND (lease_expires_at <= now() OR %s) AND attempts >= 3"
+            " RETURNING validation_run_id, step",
+            (interrupted,),
         ).fetchall()
         for run_id, step in timed_jobs:
             conn.execute(
@@ -231,7 +119,6 @@ def reconcile() -> dict[str, int]:
                 (revision_id, run_id, Json({"attempt_id": attempt_id}), revision_id),
             )
     return {
-        "outbox_leases": int(outbox),
         "retry_jobs": int(retry_jobs),
         "timed_out_jobs": len(timed_jobs),
         "abandoned_runs": len(abandoned),

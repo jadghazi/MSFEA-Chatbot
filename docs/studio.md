@@ -116,7 +116,7 @@ Enter reviewer name/role, decision and approval note. After inspection, confirm 
 select **Approve & publish**. Valid checks/source confirmation and human approval
 remain mandatory; private AI warnings do not bypass them.
 
-The worker/n8n path atomically activates the exact reviewed revision and checks
+The Python worker atomically activates the exact reviewed revision and checks
 the serving index. The linked unanswered question resolves only after success.
 No draft becomes student content merely by saving, generating or accepting AI text.
 
